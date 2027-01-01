@@ -34,7 +34,7 @@
 ### 已验证环境
 
 - 当前本机：macOS 27.4（arm64），已完成构建、运行、启动路径、真实 Dock 添加/移出和登录项开关验证。
-- macOS 15：由 GitHub Actions 的 `macos-15` runner 运行构建与单元测试；不覆盖界面、屏幕录制、私有手势和 Dock 操作。结果见 [Actions](https://github.com/ericchuh/LightPad/actions/workflows/ci.yml)。
+- macOS 15：已通过 GitHub Actions 的 `macos-15` runner（macOS 15.8.3 arm64）运行构建与单元测试；不覆盖界面、屏幕录制、私有手势和 Dock 操作。结果见 [Actions](https://github.com/ericchuh/LightPad/actions/workflows/ci.yml)。
 - Intel（x86_64）：尚未验证。
 
 ## 从源码构建

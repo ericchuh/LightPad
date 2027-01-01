@@ -14,7 +14,7 @@
 ### 已验证环境与 CI
 
 - 当前开发机：macOS 27.4（arm64）。
-- GitHub Actions：`.github/workflows/ci.yml` 在 `macos-15` runner 上运行单元测试、构建和 codesign 校验。CI 不覆盖界面、屏幕录制、私有触控框架或 Dock 操作。
+- GitHub Actions：`.github/workflows/ci.yml` 在 `macos-15` runner 上运行单元测试、构建和 codesign 校验；2027-01-01 已在 macOS 15.8.3 arm64 上通过。CI 不覆盖界面、屏幕录制、私有触控框架或 Dock 操作。
 - Intel（x86_64）：尚未验证。
 
 当前开发机上的手工验证还覆盖了真实 Dock 固定项的添加/移出（已恢复原固定项）和登录项的启用/关闭（已恢复为未启用）；这些路径不会被单元测试自动执行。发布前的人工检查清单仍见 [ROADMAP.md](ROADMAP.md) 中待验证的项目。
