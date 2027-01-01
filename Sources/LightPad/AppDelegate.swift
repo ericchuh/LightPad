@@ -36,7 +36,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
     private let interaction = LauncherInteraction()
     private let scrollDriver = LauncherScrollDriver()
     private let hotKeyManager = HotKeyManager()
-    var window: LauncherWindow!
+    var window: LauncherWindow?
+    private var launcherHostingView: NSHostingView<LauncherRootView>?
     private var settingsWindow: NSWindow?
     private var statusItem: NSStatusItem?
     private var statusMenu: NSMenu?
@@ -104,6 +105,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
         CommandLine.arguments.contains("--launch-debug")
     }
 
+    private var spaceDebugEnabled: Bool {
+        CommandLine.arguments.contains("--space-debug")
+    }
+
+    private var launcherPresentationAction: LauncherPresentationAction {
+        let currentWindow = window
+        return LauncherPresentationPolicy.action(
+            isVisible: currentWindow?.isVisible ?? false,
+            isOnActiveSpace: currentWindow?.isOnActiveSpace ?? false,
+            isTransitioning: isPreparingToShow
+                || isHiding
+                || isLaunching
+                || isGestureActive
+        )
+    }
+
+    private func windowSpaceSummary(_ target: LauncherWindow? = nil) -> String {
+        guard let target = target ?? window else { return "window=none" }
+        let launcherWindowCount = NSApp.windows.filter { $0 is LauncherWindow }.count
+        return "window=\(target.windowNumber) visible=\(target.isVisible) onActiveSpace=\(target.isOnActiveSpace) collectionBehavior=\(target.collectionBehavior.rawValue) appActive=\(NSApp.isActive) launcherWindows=\(launcherWindowCount)"
+    }
+
+    private lazy var spaceDebugLogURL: URL = {
+        let supportDirectory = FileManager.default
+            .urls(for: .applicationSupportDirectory, in: .userDomainMask)
+            .first ?? URL(fileURLWithPath: NSHomeDirectory())
+                .appendingPathComponent("Library/Application Support")
+        return supportDirectory
+            .appendingPathComponent("LightPad", isDirectory: true)
+            .appendingPathComponent("space-debug.log")
+    }()
+
+    private func spaceDebugLog(_ message: @autoclosure () -> String) {
+        guard spaceDebugEnabled else { return }
+        let text = message()
+        let url = spaceDebugLogURL
+        let directory = url.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true
+        )
+        let line = "\(Date().timeIntervalSince1970) \(text)\n"
+        if let data = line.data(using: .utf8) {
+            if FileManager.default.fileExists(atPath: url.path),
+               let handle = try? FileHandle(forWritingTo: url) {
+                _ = try? handle.seekToEnd()
+                try? handle.write(contentsOf: data)
+                try? handle.close()
+            } else {
+                try? data.write(to: url)
+            }
+        }
+        NSLog("LightPad space debug: %@", text)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // A launcher must not pass its own Electron/Node launch switches to
         // target apps. See LaunchEnvironment for the rationale.
@@ -135,7 +191,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
             self?.launch(item)
         }
         model.onDismissRequested = { [weak self] in
-            self?.hide(restorePrevious: true)
+            self?.hide(restorePrevious: true, source: "dismiss")
         }
         model.onShowInfoRequested = { [weak self] item in
             self?.showInfoInFinder(for: item)
@@ -153,7 +209,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
             }
 
         buildMainMenu()
-        buildWindow()
         observeApplicationEvents()
         installKeyMonitor()
         installRightClickMonitor()
@@ -179,7 +234,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
             }
         } else if !CommandLine.arguments.contains("--background") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-                self?.show()
+                self?.show(source: "launch")
             }
         }
 
@@ -217,8 +272,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
         _ sender: NSApplication,
         hasVisibleWindows flag: Bool
     ) -> Bool {
-        if !flag {
-            show()
+        let action = launcherPresentationAction
+        spaceDebugLog(
+            "reopen source=reopen hasVisibleWindows=\(flag) action=\(action) before=\(windowSpaceSummary())"
+        )
+        if action == .show, settingsWindow?.isVisible != true {
+            show(source: "reopen")
         }
         return true
     }
@@ -250,35 +309,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
         hotKeyManager.unregister()
     }
 
-    private func buildWindow() {
-        let frame = NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let window = LauncherWindow(
-            contentRect: frame,
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false
-        )
-        window.isOpaque = false
-        window.backgroundColor = .clear
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.hasShadow = false
-        window.level = .popUpMenu
-        window.collectionBehavior = [
-            .canJoinAllSpaces,
-            .fullScreenAuxiliary,
-            .stationary,
-            .ignoresCycle
-        ]
-        window.isMovable = false
-        window.isMovableByWindowBackground = false
-        window.hidesOnDeactivate = false
-        window.isReleasedWhenClosed = false
-        window.animationBehavior = .none
-        window.isRestorable = false
-        window.acceptsMouseMovedEvents = true
-        window.alphaValue = 0
-        window.isExcludedFromWindowsMenu = true
-
+    /// Keep one SwiftUI hosting view for the lifetime of the app. Moving it
+    /// between fresh NSWindows preserves the search field, scroll position and
+    /// other view state while allowing each presentation to own a new window.
+    private func launcherHostingViewIfNeeded() -> NSHostingView<LauncherRootView> {
+        if let launcherHostingView {
+            return launcherHostingView
+        }
         let hostingView = NSHostingView(
             rootView: LauncherRootView(
                 model: model,
@@ -292,9 +329,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
         )
         hostingView.wantsLayer = true
         hostingView.layer?.backgroundColor = NSColor.clear.cgColor
-        window.contentView = hostingView
+        launcherHostingView = hostingView
+        return hostingView
+    }
 
-        self.window = window
+    private func makeLauncherWindow(frame: NSRect) -> LauncherWindow {
+        let window = LauncherWindow(
+            contentRect: frame,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.hasShadow = false
+        window.level = .popUpMenu
+        window.collectionBehavior = LauncherPresentationPolicy.windowCollectionBehavior
+        window.isMovable = false
+        window.isMovableByWindowBackground = false
+        window.hidesOnDeactivate = false
+        window.isReleasedWhenClosed = false
+        window.animationBehavior = .none
+        window.isRestorable = false
+        window.acceptsMouseMovedEvents = true
+        window.alphaValue = 0
+        window.isExcludedFromWindowsMenu = true
+        return window
+    }
+
+    /// A fresh NSWindow is created for every presentation on the Space that is
+    /// active at that moment. The previous window is ordered out, detached
+    /// from the shared hosting view and closed so Windows cannot accumulate.
+    @discardableResult
+    private func replaceLauncherWindow(
+        for screen: NSScreen,
+        reason: String
+    ) -> LauncherWindow {
+        let previousWindow = window
+        let previousSummary = windowSpaceSummary(previousWindow)
+        let hostingView = launcherHostingViewIfNeeded()
+
+        previousWindow?.orderOut(nil)
+        previousWindow?.contentView = nil
+
+        let nextWindow = makeLauncherWindow(frame: screen.frame)
+        nextWindow.contentView = hostingView
+        self.window = nextWindow
+
+        if let previousWindow {
+            // ARC owns launcher windows. Keep isReleasedWhenClosed false;
+            // setting it true and calling close() over-releases under ARC.
+            previousWindow.close()
+        }
+        spaceDebugLog(
+            "window-replace reason=\(reason) previous=[\(previousSummary)] next=[\(windowSpaceSummary(nextWindow))]"
+        )
+        return nextWindow
     }
 
     /// A hidden main menu still powers standard editing shortcuts (⌘C/⌘V/⌘A…)
@@ -429,12 +520,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
                 queue: .main
             ) { [weak self] _ in
                 guard let self,
-                      self.window.isVisible,
+                      self.window?.isVisible == true,
                       !self.isHiding,
                       !self.isLaunching,
                       !self.isGestureActive
                 else { return }
-                self.hide(restorePrevious: false)
+                self.hide(restorePrevious: false, source: "resign-active")
             }
         )
 
@@ -474,21 +565,77 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
                     guard let self else { return }
                     let changedApp = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
                     let frontmost = changedApp ?? NSWorkspace.shared.frontmostApplication
-                    guard let frontmost, frontmost.processIdentifier != getpid() else { return }
-                    self.previousApp = frontmost
+                    if let frontmost, frontmost.processIdentifier != getpid() {
+                        self.previousApp = frontmost
+                    }
+                    if name == NSWorkspace.activeSpaceDidChangeNotification {
+                        self.handleActiveSpaceChange()
+                    }
                 }
             )
         }
     }
 
+    private func handleActiveSpaceChange() {
+        spaceDebugLog("space-change \(windowSpaceSummary()) action=\(launcherPresentationAction)")
+        guard let window, window.isVisible, !window.isOnActiveSpace else { return }
+        discardLauncherAfterSpaceChange()
+    }
+
+    /// Switching away from a shown launcher must drop the old presentation
+    /// without bringing another Space's app forward. The next invocation
+    /// creates a fresh window on the then-active Space.
+    private func discardLauncherAfterSpaceChange() {
+        spaceDebugLog("space-cleanup start source=active-space-change \(windowSpaceSummary())")
+        guard let window else { return }
+        hideFallbackWorkItem?.cancel()
+        hideFallbackWorkItem = nil
+        hideSession = UUID()
+        launchWindowTimer?.invalidate()
+        launchWindowTimer = nil
+        launchOverlayWindow?.orderOut(nil)
+        launchOverlayWindow = nil
+        launchOverlayImageView = nil
+        presentationRequestID = UUID()
+
+        endInteractiveState()
+        resetPageTransition()
+        dismissQuickLook()
+        dismissSharingPicker()
+
+        gestureMode = nil
+        gestureLatched = false
+        ignoresCurrentGesture = false
+        gestureProgress = 0
+        gesturePresentationReady = false
+        pendingGestureOpen = false
+        launchSession = UUID()
+        launchTargetApp = nil
+        launchStartedAt = nil
+        launchTargetActiveAt = nil
+        isPreparingToShow = false
+        isHiding = false
+        isLaunching = false
+        isLaunchFading = false
+        window.orderOut(nil)
+        scrollInertia.reset()
+        window.alphaValue = 1
+        window.ignoresMouseEvents = false
+        model.resetAfterHide()
+        spaceDebugLog(
+            "space-cleanup done source=active-space-change restoredPrevious=false \(windowSpaceSummary())"
+        )
+    }
+
     private func installKeyMonitor() {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
             guard let self,
-                  self.window.isVisible,
+                  let window = self.window,
+                  window.isVisible,
                   !self.isHiding,
                   !self.isLaunching,
                   !self.isGestureActive,
-                  event.window === self.window
+                  event.window === window
             else { return event }
             return self.handleKeyDown(event) ? nil : event
         }
@@ -497,15 +644,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
     private func installRightClickMonitor() {
         rightClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.rightMouseDown]) { [weak self] event in
             guard let self,
-                  self.window.isVisible,
+                  let window = self.window,
+                  window.isVisible,
                   !self.isHiding,
                   !self.isLaunching,
                   !self.isGestureActive,
-                  event.window === self.window
+                  event.window === window
             else { return event }
 
             let location = event.locationInWindow
-            let point = CGPoint(x: location.x, y: self.window.frame.height - location.y)
+            let point = CGPoint(x: location.x, y: window.frame.height - location.y)
             if self.isLauncherBackground(at: point) {
                 DispatchQueue.main.async { [weak self] in
                     self?.showSettingsWindow()
@@ -519,11 +667,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
     private func installScrollMonitor() {
         scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel]) { [weak self] event in
             guard let self,
-                  self.window.isVisible,
+                  let window = self.window,
+                  window.isVisible,
                   !self.isHiding,
                   !self.isLaunching,
                   !self.isGestureActive,
-                  event.window === self.window
+                  event.window === window
             else { return event }
             if self.settings.paginationEnabled, self.model.isPaginating {
                 if self.model.draggingEntryID == nil,
@@ -652,7 +801,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
     }
 
     private func handlePointerEvent(_ event: NSEvent) -> NSEvent? {
-        guard window.isVisible,
+        guard let window,
+              window.isVisible,
               !isHiding,
               !isLaunching,
               !isGestureActive,
@@ -660,7 +810,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
               event.window === window
         else { return event }
 
-        let point = launcherPoint(for: event)
+        let point = launcherPoint(for: event, in: window)
         let layout = currentGridLayout()
         switch event.type {
         case .leftMouseDown:
@@ -674,20 +824,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
         }
     }
 
-    private func launcherPoint(for event: NSEvent) -> CGPoint {
+    private func launcherPoint(for event: NSEvent, in window: LauncherWindow) -> CGPoint {
         let location = event.locationInWindow
         return CGPoint(x: location.x, y: window.frame.height - location.y)
     }
 
     private func currentGridLayout() -> LauncherMetrics.GridLayout {
-        LauncherMetrics.layout(
-            viewportWidth: window.frame.width,
+        let viewportWidth = window?.frame.width ?? 0
+        return LauncherMetrics.layout(
+            viewportWidth: viewportWidth,
             iconSize: CGFloat(settings.iconSize)
         )
     }
 
     private func currentHeaderRect() -> CGRect {
-        LauncherMetrics.searchBarRect(viewportWidth: window.frame.width)
+        LauncherMetrics.searchBarRect(viewportWidth: window?.frame.width ?? 0)
     }
 
     private func entryIndex(
@@ -740,7 +891,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
         let hasRename = model.renamingFolderID != nil || activeRenameField() != nil
         guard hasRename else { return false }
         if activeRenameField() != nil {
-            window.makeFirstResponder(nil)
+            window?.makeFirstResponder(nil)
         }
         model.commitRenameFolder()
         return true
@@ -758,6 +909,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
         at point: CGPoint,
         layout: LauncherMetrics.GridLayout
     ) -> NSEvent? {
+        guard let window else { return event }
         swallowNextMouseUp = false
         if event.modifierFlags.contains(.control) {
             if !activeRenameFieldContains(point) {
@@ -894,7 +1046,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
             activePress?.cancelled = true
             return
         }
-        window.makeFirstResponder(nil)
+        window?.makeFirstResponder(nil)
         press.didEnterEditing = true
         press.holdWorkItem = nil
         activePress = press
@@ -1046,6 +1198,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
         layout: LauncherMetrics.GridLayout,
         allowDwell: Bool
     ) {
+        guard let window else { return }
         guard let dragEntry = interaction.dragEntry else { return }
         if interaction.dragPoint != point {
             interaction.dragPoint = point
@@ -1090,6 +1243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
         for entry: LauncherEntry,
         at point: CGPoint
     ) -> LauncherTab? {
+        guard let window else { return nil }
         guard let app = entry.appItem,
               model.tabSettings.editingEnabled,
               model.showsCustomTab,
@@ -1341,6 +1495,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
             }
             return
         }
+        guard let window else { return }
         if model.isPaginating {
             handleDragPageEdge(at: interaction.dragPoint)
             return
@@ -1382,6 +1537,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
             return
         }
 
+        guard let window else { return }
         let height = window.frame.height
         let gridBottom = model.showsTabBar
             ? LauncherMetrics.tabBarTop(viewportHeight: height)
@@ -1439,6 +1595,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
     }
 
     private func isLauncherBackground(at point: CGPoint) -> Bool {
+        guard let window else { return false }
         let size = window.frame.size
         if !model.isShowingFolder,
            LauncherMetrics.searchBarRect(viewportWidth: size.width).contains(point) {
@@ -1501,18 +1658,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
             guard !ignoresCurrentGesture else { return }
             guard settings.fourFingerGestureEnabled else { return }
 
-            if window.isVisible {
-                guard !isHiding, !isLaunching else {
-                    ignoresCurrentGesture = true
-                    return
-                }
+            let currentWindow = window
+            let action = LauncherPresentationPolicy.action(
+                isVisible: currentWindow?.isVisible ?? false,
+                isOnActiveSpace: currentWindow?.isOnActiveSpace ?? false,
+                isTransitioning: isHiding || isLaunching
+            )
+            switch action {
+            case .ignore:
+                ignoresCurrentGesture = true
+                return
+            case .hide:
                 guard pinch <= -0.015 else { return }
                 beginGestureClosing()
-            } else {
-                guard !isHiding, !isLaunching else {
-                    ignoresCurrentGesture = true
-                    return
-                }
+            case .show:
                 guard pinch >= 0.015 else { return }
                 beginGestureOpening()
             }
@@ -1542,6 +1701,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
     private func beginGestureOpening() {
         guard !isHiding, !isLaunching, gestureMode == nil else { return }
         guard let screen = screenUnderMouse() else { return }
+        spaceDebugLog("gesture-open source=gesture before=\(windowSpaceSummary())")
         if isPreparingToShow {
             cancelPendingShow()
         }
@@ -1554,9 +1714,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
         gestureLatched = false
         gesturePresentationReady = false
         pendingGestureOpen = false
-        window.ignoresMouseEvents = true
 
         model.prepareForShow()
+        let window = replaceLauncherWindow(for: screen, reason: "gesture")
+        window.ignoresMouseEvents = true
         window.setFrame(screen.frame, display: true)
         window.alphaValue = 0
         prepareWallpaper(for: screen, requestPermission: false) { [weak self] in
@@ -1565,6 +1726,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
     }
 
     private func finishGestureOpeningPreparation() {
+        guard let window else { return }
         if gestureMode == .opening {
             gesturePresentationReady = true
             window.orderFrontRegardless()
@@ -1572,6 +1734,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
             let alpha = gestureLatched ? 1 : gestureProgress
             window.alphaValue = alpha
             model.presentationProgress = alpha
+            spaceDebugLog("gesture-preview shown \(windowSpaceSummary())")
         } else if pendingGestureOpen {
             pendingGestureOpen = false
             gesturePresentationReady = true
@@ -1580,6 +1743,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
     }
 
     private func presentOpenedGestureLauncher() {
+        guard let window else { return }
         gestureProgress = 1
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
@@ -1593,10 +1757,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
             window.animator().alphaValue = 1
         }
         model.focus.focusSearchField()
+        spaceDebugLog("gesture-presented current=[\(windowSpaceSummary())]")
     }
 
     private func cancelPendingGesturePresentation() {
         guard pendingGestureOpen else { return }
+        guard let window else {
+            pendingGestureOpen = false
+            gesturePresentationReady = false
+            presentationRequestID = UUID()
+            model.resetAfterHide()
+            return
+        }
         pendingGestureOpen = false
         gesturePresentationReady = false
         presentationRequestID = UUID()
@@ -1607,6 +1779,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
 
     private func beginGestureClosing() {
         guard !isHiding, !isLaunching, gestureMode == nil else { return }
+        guard let window else { return }
         gestureMode = .closing
         gestureProgress = 0
         gestureLatched = false
@@ -1614,7 +1787,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
     }
 
     private func updateGestureOpening(progress: CGFloat) {
-        guard gestureMode == .opening else { return }
+        guard gestureMode == .opening, let window else { return }
         let clamped = max(0, min(1, progress))
 
         if clamped >= 1 {
@@ -1632,7 +1805,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
     }
 
     private func updateGestureClosing(progress: CGFloat) {
-        guard gestureMode == .closing else { return }
+        guard gestureMode == .closing, let window else { return }
         let clamped = max(0, min(1, progress))
 
         if clamped >= 1 {
@@ -1650,7 +1823,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
     }
 
     private func endGestureOpening(completed: Bool) {
-        guard gestureMode == .opening else { return }
+        guard gestureMode == .opening, let window else { return }
         let shouldOpen = completed || gestureLatched
         gestureMode = nil
         gestureLatched = false
@@ -1676,20 +1849,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
             presentOpenedGestureLauncher()
         } else {
             gestureProgress = 0
-            hide(restorePrevious: false)
+            hide(restorePrevious: false, source: "gesture-cancel")
         }
         gesturePresentationReady = false
     }
 
     private func endGestureClosing(completed: Bool) {
-        guard gestureMode == .closing else { return }
+        guard gestureMode == .closing, let window else { return }
         let shouldClose = completed || gestureLatched
         gestureMode = nil
         gestureLatched = false
         gestureProgress = 0
 
         if shouldClose {
-            hide(restorePrevious: true)
+            hide(restorePrevious: true, source: "gesture-close")
         } else {
             window.ignoresMouseEvents = false
             withAnimation(.easeOut(duration: 0.22)) {
@@ -1708,6 +1881,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
             cancelPendingGesturePresentation()
             return
         }
+        guard let window else { return }
         gestureMode = nil
         gestureLatched = false
         gestureProgress = 0
@@ -1721,7 +1895,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
         switch mode {
         case .opening:
             if wasReady {
-                hide(restorePrevious: false)
+                hide(restorePrevious: false, source: "gesture-interrupt")
             } else {
                 window.alphaValue = 0
                 model.presentationProgress = 0
@@ -1741,7 +1915,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
     }
 
     private func showInfoInFinder(for item: AppItem) {
-        hide(restorePrevious: false)
+        hide(restorePrevious: false, source: "show-info")
 
         let selector = Selector(("_activateFinderShowingInfoForURLs:"))
         let workspace = NSWorkspace.shared
@@ -1782,7 +1956,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
     }
 
     private func share(_ item: AppItem) {
-        guard let contentView = window.contentView else { return }
+        guard let window, let contentView = window.contentView else { return }
         sharingPicker?.close()
         let screenPoint = NSEvent.mouseLocation
         let windowPoint = window.convertPoint(fromScreen: screenPoint)
@@ -1812,7 +1986,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
     func windowWillClose(_ notification: Notification) {
         guard notification.object is QLPreviewPanel else { return }
         quickLookItem = nil
-        if NSApp.isActive, window.isVisible, !isHiding, !isLaunching, !isGestureActive {
+        if NSApp.isActive,
+           let window,
+           window.isVisible,
+           !isHiding,
+           !isLaunching,
+           !isGestureActive {
             window.makeKeyAndOrderFront(nil)
             model.focus.focusSearchField()
         }
@@ -1852,7 +2031,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
                 endInteractiveState()
                 return true
             }
-            hide(restorePrevious: true)
+            hide(restorePrevious: true, source: "escape")
             return true
         case 36, 76: // Return, keypad Enter
             if model.selectionIndex != nil {
@@ -1891,9 +2070,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
         }
     }
 
-    private func show() {
-        if window.isVisible && !isHiding { return }
-        guard !isHiding, !isLaunching, !isGestureActive, !isPreparingToShow else { return }
+    private func show(source: String) {
+        let action = launcherPresentationAction
+        spaceDebugLog("show-request source=\(source) action=\(action) before=\(windowSpaceSummary())")
+        guard action == .show else { return }
         cancelPendingGesturePresentation()
 
         guard let screen = screenUnderMouse() else { return }
@@ -1903,6 +2083,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
         }
         isPreparingToShow = true
         model.prepareForShow()
+        let window = replaceLauncherWindow(for: screen, reason: "show:\(source)")
         window.setFrame(screen.frame, display: true)
         window.alphaValue = 0
         window.ignoresMouseEvents = true
@@ -1918,7 +2099,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
         guard isPreparingToShow,
               !isHiding,
               !isLaunching,
-              !isGestureActive
+              !isGestureActive,
+              let window
         else {
             isPreparingToShow = false
             return
@@ -1931,6 +2113,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
         NSApp.activate(ignoringOtherApps: true)
         window.makeKey()
         window.contentView?.layoutSubtreeIfNeeded()
+        spaceDebugLog("presented current=[\(windowSpaceSummary())]")
 
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.42
@@ -1941,7 +2124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
         }
 
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.window.isVisible, !self.isHiding else { return }
+            guard let self, self.window?.isVisible == true, !self.isHiding else { return }
             withAnimation(.easeOut(duration: 0.44)) {
                 self.model.presentationProgress = 1
             }
@@ -1954,6 +2137,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
         guard isPreparingToShow else { return }
         isPreparingToShow = false
         presentationRequestID = UUID()
+        guard let window else {
+            model.resetAfterHide()
+            return
+        }
         window.alphaValue = 1
         window.ignoresMouseEvents = false
         model.resetAfterHide()
@@ -1992,8 +2179,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
         DispatchQueue.main.asyncAfter(deadline: .now() + timeout, execute: finish)
     }
 
-    private func hide(restorePrevious: Bool) {
-        guard window.isVisible,
+    private func hide(restorePrevious: Bool, source: String) {
+        spaceDebugLog(
+            "hide-request source=\(source) restorePrevious=\(restorePrevious) before=\(windowSpaceSummary())"
+        )
+        guard let window,
+              window.isVisible,
               !isHiding,
               !isLaunching,
               !isGestureActive
@@ -2009,7 +2200,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
                   self.isHiding,
                   self.hideSession == session
             else { return }
-            self.finishHiding(restorePrevious: restorePrevious)
+            self.finishHiding(restorePrevious: restorePrevious, source: source)
         }
         hideFallbackWorkItem = fallback
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7, execute: fallback)
@@ -2027,15 +2218,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
             window.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
             DispatchQueue.main.async {
-                self?.finishHiding(restorePrevious: restorePrevious)
+                self?.finishHiding(restorePrevious: restorePrevious, source: source)
             }
         })
     }
 
-    private func finishHiding(restorePrevious: Bool) {
+    private func finishHiding(restorePrevious: Bool, source: String) {
         hideFallbackWorkItem?.cancel()
         hideFallbackWorkItem = nil
         guard isHiding else { return }
+        guard let window else {
+            isHiding = false
+            model.resetAfterHide()
+            return
+        }
         window.orderOut(nil)
         scrollInertia.reset()
         window.alphaValue = 1
@@ -2043,32 +2239,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
         isHiding = false
         model.resetAfterHide()
 
-        // Do not use NSApp.hide(nil) here. It restores focus, but after
-        // unhiding its launcher window has lost its canJoinAllSpaces
-        // association: window.isVisible can be true while isOnActiveSpace is
-        // false, leaving it unable to present on other Spaces.
+        // Do not use NSApp.hide(nil) for focus restoration. Earlier releases
+        // found that unhiding the launcher after NSApp.hide could leave its
+        // window unable to appear on other Spaces. Each presentation now uses
+        // a fresh window, but keeping application visibility untouched avoids
+        // that system-level transition entirely.
+        var restoredPreviousApp = false
         if restorePrevious,
            let previousApp,
            !previousApp.isTerminated,
            previousApp.processIdentifier != getpid() {
             previousApp.activate(options: [])
+            restoredPreviousApp = true
+        }
+        spaceDebugLog(
+            "hidden source=\(source) restorePrevious=\(restorePrevious) restoredPreviousApp=\(restoredPreviousApp) after=\(windowSpaceSummary())"
+        )
+    }
+
+    private func toggleLauncher(source: String) {
+        let action = launcherPresentationAction
+        spaceDebugLog("toggle source=\(source) action=\(action) before=\(windowSpaceSummary())")
+        switch action {
+        case .ignore:
+            return
+        case .hide:
+            hide(restorePrevious: true, source: source)
+        case .show:
+            show(source: source)
         }
     }
 
     @objc private func toggle() {
-        if isPreparingToShow {
-            return
-        }
-        if isLaunching || isGestureActive { return }
-        if window.isVisible && !isHiding {
-            hide(restorePrevious: true)
-        } else if !isHiding {
-            show()
-        }
+        toggleLauncher(source: "toggle")
     }
 
     private func launch(_ item: AppItem) {
-        guard !isHiding, !isLaunching, !isGestureActive else { return }
+        guard let window, !isHiding, !isLaunching, !isGestureActive else { return }
 
         endInteractiveState()
         isLaunching = true
@@ -2225,6 +2432,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
         launchWindowTimer = nil
         launchStartedAt = nil
         launchTargetActiveAt = nil
+        guard let window else {
+            isLaunching = false
+            launchSession = UUID()
+            return
+        }
 
         if !success {
             if launchDebug {
@@ -2245,29 +2457,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
         if launchDebug {
             NSLog("LightPad launch debug: fading launcher")
         }
+        spaceDebugLog("launch-hide source=launch-fade before=\(windowSpaceSummary())")
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = 0.36
             context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            self.window.animator().alphaValue = 0
+            window.animator().alphaValue = 0
             if let overlay = self.launchOverlayWindow {
                 overlay.animator().alphaValue = 0
             }
         }, completionHandler: { [weak self] in
             DispatchQueue.main.async {
                 guard let self, session == self.launchSession else { return }
+                guard let window = self.window else {
+                    self.isLaunching = false
+                    self.isLaunchFading = false
+                    self.launchSession = UUID()
+                    self.model.resetAfterHide()
+                    return
+                }
                 self.launchOverlayWindow?.orderOut(nil)
                 self.launchOverlayWindow = nil
                 self.launchOverlayImageView = nil
-                self.window.orderOut(nil)
+                window.orderOut(nil)
                 self.scrollInertia.reset()
-                self.window.alphaValue = 1
-                self.window.ignoresMouseEvents = false
+                window.alphaValue = 1
+                window.ignoresMouseEvents = false
                 self.isLaunching = false
                 self.isLaunchFading = false
                 self.isHiding = false
                 self.launchTargetApp = nil
                 self.launchSession = UUID()
                 self.model.resetAfterHide()
+                self.spaceDebugLog(
+                    "launch-hidden source=launch-fade after=\(self.windowSpaceSummary())"
+                )
             }
         })
     }
@@ -2295,6 +2518,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
     }
 
     private func iconRect(for item: AppItem) -> CGRect? {
+        guard let window else { return nil }
         guard let index = model.visibleEntries.firstIndex(where: {
             $0.appItem?.id == item.id
         }) else { return nil }
@@ -2318,6 +2542,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
     }
 
     private func beginLaunchOverlay(icon: NSImage, from sourceRect: CGRect) {
+        guard let window else { return }
         launchOverlayWindow?.orderOut(nil)
         launchOverlayWindow = nil
         launchOverlayImageView = nil
@@ -2334,12 +2559,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
         overlay.hasShadow = false
         overlay.ignoresMouseEvents = true
         overlay.level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 1)
-        overlay.collectionBehavior = [
-            .canJoinAllSpaces,
-            .fullScreenAuxiliary,
-            .stationary,
-            .ignoresCycle
-        ]
+        overlay.collectionBehavior = LauncherPresentationPolicy.windowCollectionBehavior
         overlay.animationBehavior = .none
         overlay.isReleasedWhenClosed = false
         overlay.hidesOnDeactivate = false
@@ -2418,13 +2638,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
             statusItem.button?.performClick(nil)
             statusItem.menu = nil
         } else {
-            toggle()
+            toggleLauncher(source: "status-item")
         }
     }
 
     @objc private func openFromMenu() {
         DispatchQueue.main.async { [weak self] in
-            self?.show()
+            self?.show(source: "menu")
         }
     }
 
@@ -2438,7 +2658,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.model.scanIfNeeded(force: true)
-            self.show()
+            self.show(source: "rescan-menu")
         }
     }
 
@@ -2447,7 +2667,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
     }
 
     @objc private func showAboutPanel() {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.8.28"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.8.29"
         let credits = NSAttributedString(
             string: "轻量的 macOS 启动台\n全局快捷键 \(settings.hotKey.display)",
             attributes: [
@@ -2542,7 +2762,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
         let candidates = [settings.hotKey] + HotKeyConfig.fallbackHotKeys.filter { $0 != settings.hotKey }
         for candidate in candidates {
             if hotKeyManager.register(config: candidate, onTrigger: { [weak self] in
-                self?.toggle()
+                self?.toggleLauncher(source: "hotkey")
             }) {
                 if candidate != settings.hotKey {
                     settings.setHotKey(candidate)
@@ -2561,7 +2781,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
 
         let previous = settings.hotKey
         if hotKeyManager.register(config: config, onTrigger: { [weak self] in
-            self?.toggle()
+            self?.toggleLauncher(source: "hotkey")
         }) {
             settings.setHotKey(config)
             updateHotKeyPresentation()
@@ -2569,7 +2789,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
         }
 
         _ = hotKeyManager.register(config: previous, onTrigger: { [weak self] in
-            self?.toggle()
+            self?.toggleLauncher(source: "hotkey")
         })
         return "注册失败：这个快捷键可能已被系统或其他应用占用，请换一个。"
     }
@@ -2589,8 +2809,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, QLPreviewPanelDataSour
         if isGestureActive {
             cancelGesturePreview()
         }
-        if window.isVisible && !isHiding {
-            hide(restorePrevious: false)
+        if let window, window.isVisible, !isHiding {
+            hide(restorePrevious: false, source: "settings")
         }
         if settingsWindow == nil {
             createSettingsWindow()

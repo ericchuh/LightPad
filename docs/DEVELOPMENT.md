@@ -62,7 +62,7 @@ ad-hoc 签名使用固定 designated requirement（`identifier "com.inklight.lig
 ./Scripts/test.sh
 ```
 
-测试使用 Debug 构建和 Swift Testing。当前共有 **38 项测试 / 8 个 suite**，覆盖搜索排序、标签与布局迁移、启动动画几何、启动环境清理、Dock 偏好写入安全和壁纸窗口候选校验。
+测试使用 Debug 构建和 Swift Testing。当前共有 **42 项测试 / 9 个 suite**，覆盖搜索排序、标签与布局迁移、启动动画几何、启动环境清理、Dock 偏好写入安全、壁纸窗口候选校验和启动台桌面呈现策略。
 
 测试不启动界面，也不读取或修改真实的 `com.apple.dock` 偏好；Dock 测试使用内存中的模拟存储和临时测试应用包。测试会临时设置并恢复测试进程内的 `ELECTRON_RUN_AS_NODE`，除此之外不修改本机偏好设置或用户数据。
 
@@ -90,6 +90,7 @@ ad-hoc 签名使用固定 designated requirement（`identifier "com.inklight.lig
 ./dist/轻启.app/Contents/MacOS/LightPad --open-settings --snapshot /tmp/settings.png
 ./dist/轻启.app/Contents/MacOS/LightPad --launch-path "/System/Applications/Calculator.app" --launch-debug
 ./dist/轻启.app/Contents/MacOS/LightPad --background
+./dist/轻启.app/Contents/MacOS/LightPad --background --space-debug
 ```
 
 - `--list-apps`：打印扫描到的应用与路径。
@@ -99,6 +100,7 @@ ad-hoc 签名使用固定 designated requirement（`identifier "com.inklight.lig
 - `--launch-path <应用包路径>`：启动后自动走一次图标启动流程（不经过应用网格）。
 - `--launch-debug`：配合 `--launch-path` 打印目标窗口检测与淡出时机。
 - `--background`：启动但不显示窗口（登录项使用）。
+- `--space-debug`：记录每次唤起与收起的触发来源、窗口编号、`isVisible`、`isOnActiveSpace`、`collectionBehavior`，以及切换桌面时的清理情况；写入 `~/Library/Application Support/LightPad/space-debug.log` 并同时输出到标准错误（`NSLog`）。仅显式传入时启用，正常启动不会创建或写入该日志。
 - `--no-screen-recording-request`：启动时不触发系统屏幕录制权限请求。
 - `--wallpaper-debug`：把壁纸权限检查、候选窗口和文件后备结果写入 `~/Library/Application Support/LightPad/wallpaper-debug.log`。
 

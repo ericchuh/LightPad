@@ -34,6 +34,7 @@
 | `~/Library/Application Support/LightPad/dock-persistent-apps-backup.plist` | 最近一次修改 Dock 固定项前的 `persistent-apps` 列表 | 在写入 Dock 前保留可恢复的备份 |
 | `~/Library/LaunchAgents/com.inklight.lightpad.login.plist` | 轻启可执行文件路径与 `--background` 参数 | 仅在用户开启“登录时启动”时写入 |
 | `~/Library/Application Support/LightPad/wallpaper-debug.log` | 权限状态、候选窗口列表、捕获结果等调试信息 | 仅在显式传入 `--wallpaper-debug` 时写入 |
+| `~/Library/Application Support/LightPad/space-debug.log` | 唤起/收起来源、窗口编号、可见性、桌面归属、窗口集合行为及切换桌面时的清理记录 | 仅在显式传入 `--space-debug` 时写入 |
 | 用户通过 `--snapshot <路径>` 指定的位置 | 轻启窗口自身的 PNG 截图 | 仅用于开发截图；必须显式传入参数 |
 
 偏好和布局保存在本机。应用偏好可以由用户通过 macOS 的默认值工具清除；使用记录、Dock 备份和调试日志由应用或用户删除。轻启不会自动把上述数据同步到任何地方。
@@ -61,7 +62,7 @@
 
 ## 调试与日志
 
-轻启使用 macOS 统一日志记录启动失败、热键注册失败等错误；这些日志保留在本机。调试模式可能记录应用路径、目标窗口信息或壁纸候选窗口名称。正常使用不会开启这些调试路径；`--snapshot` 和 `--wallpaper-debug` 仅通过命令行参数显式启用。
+轻启使用 macOS 统一日志记录启动失败、热键注册失败等错误；这些日志保留在本机。调试模式可能记录应用路径、目标窗口信息或壁纸候选窗口名称。正常使用不会开启这些调试路径；`--snapshot`、`--wallpaper-debug` 和 `--space-debug` 仅通过命令行参数显式启用。`--space-debug` 会把触发来源、窗口编号、可见性、当前桌面归属、窗口集合行为及切换桌面时的清理情况写入上述 `space-debug.log`，并同时输出到标准错误；正常启动不会创建或写入该文件。
 
 ## 清除本机数据
 
