@@ -1,5 +1,7 @@
 # 轻启 LightPad
 
+[![CI](https://github.com/ericchuh/LightPad/actions/workflows/ci.yml/badge.svg)](https://github.com/ericchuh/LightPad/actions/workflows/ci.yml)
+
 一个为 macOS 定制、原生 Swift 编写的启动台替代应用。目标是比旧版启动台更轻、更快、更符合键鼠与触控板的高频操作，同时保留全屏模糊壁纸带来的沉浸感。
 
 ![应用图标](Resources/AppIcon.png)
@@ -7,6 +9,8 @@
 > 上方为 Default 外观预览；实际 Dock / Finder 中的图标会跟随系统图标风格变化。
 >
 > **当前版本：v0.8.28。发布形式：源码（source-only）。** 项目目前不提供预签名或公证的官方二进制下载包。请从本仓库源码构建；跨 Mac 的二进制发布仍需要 Developer ID 签名、公证和额外验证，详见 [当前限制](#当前限制) 与 [SECURITY.md](SECURITY.md)。
+
+仓库地址：<https://github.com/ericchuh/LightPad>
 
 ## 主要能力
 
@@ -27,11 +31,19 @@
 - Swift 5.9+ 与 Command Line Tools。只重新生成 Liquid Glass 图标时需要 Xcode 26+。
 - 当前版本没有外部 Swift 包依赖；可以在离线环境构建和运行。
 
+### 已验证环境
+
+- 当前本机：macOS 27.4（arm64），已完成构建、运行、启动路径、真实 Dock 添加/移出和登录项开关验证。
+- macOS 15：由 GitHub Actions 的 `macos-15` runner 运行构建与单元测试；不覆盖界面、屏幕录制、私有手势和 Dock 操作。结果见 [Actions](https://github.com/ericchuh/LightPad/actions/workflows/ci.yml)。
+- Intel（x86_64）：尚未验证。
+
 ## 从源码构建
 
-下载或克隆本仓库后，在项目根目录执行：
+克隆本仓库后，在项目根目录执行：
 
 ```bash
+git clone https://github.com/ericchuh/LightPad.git
+cd LightPad
 ./Scripts/build.sh
 open dist/轻启.app
 ```
