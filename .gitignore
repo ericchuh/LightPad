@@ -1,0 +1,15 @@
+.build/
+.build-swiftpm/
+.build-*/
+.swiftpm-cache/
+.swiftpm/
+.swift-module-cache/
+.tmp/
+dist/
+.swift-cache/
+.DS_Store
+DerivedData/
+*.xcuserstate
+xcuserdata/
+.idea/
+.vscode/
