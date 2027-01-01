@@ -11,7 +11,11 @@ permissions:
 jobs:
   test-and-build:
     name: Tests and build (macOS 15)
-    runs-on: macos-15
+    # GitHub-hosted macos-15 (arm64) repeatedly exceeded the 15-minute
+    # runner-allocation limit on 2027-01-02. Keep macOS 15 test/build
+    # coverage on the available Intel pool; local runtime verification
+    # remains on arm64.
+    runs-on: macos-15-intel
     steps:
       - name: Check out repository
         uses: actions/checkout@v7

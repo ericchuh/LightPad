@@ -27,15 +27,15 @@
 ## 系统要求
 
 - macOS 15 或更新版本。
-- 当前已验证的构建架构为 Apple Silicon（arm64）；Intel 尚未验证。
+- 当前完整运行与界面验证为 Apple Silicon（arm64）；Intel（x86_64）由 CI 运行测试与构建，尚未做界面验证。
 - Swift 5.9+ 与 Command Line Tools。只重新生成 Liquid Glass 图标时需要 Xcode 26+。
 - 当前版本没有外部 Swift 包依赖；可以在离线环境构建和运行。
 
 ### 已验证环境
 
 - 当前本机：macOS 27.4（arm64），已完成构建、运行、启动路径、真实 Dock 添加/移出和登录项开关验证，以及主显示器桌面 1 / 桌面 2 之间的多轮真实唤起、收起和跨桌面自动收起验证。
-- macOS 15：已通过 GitHub Actions 的 `macos-15` runner（macOS 15.8.3 arm64）运行构建与单元测试；不覆盖界面、屏幕录制、私有手势和 Dock 操作。结果见 [Actions](https://github.com/ericchuh/LightPad/actions/workflows/ci.yml)。
-- Intel（x86_64）：尚未验证。
+- macOS 15：GitHub Actions 当前使用 `macos-15-intel` runner 运行构建与单元测试；此前已在 macOS 15.8.3 arm64 runner 上通过。不覆盖界面、屏幕录制、私有手势和 Dock 操作。结果见 [Actions](https://github.com/ericchuh/LightPad/actions/workflows/ci.yml)。
+- Intel（x86_64）：由 CI 运行单元测试、构建和签名校验；完整界面和运行时行为尚未验证。
 
 ## 从源码构建
 

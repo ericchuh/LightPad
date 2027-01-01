@@ -24,6 +24,6 @@
 
 13. **拆分大规模文件**：`AppDelegate.swift`、`LauncherView.swift` 和 `LauncherModel.swift` 职责较多。可按启动协调、登录项、状态栏/菜单、窗口可见性与 Space 状态逐步拆分；本轮不进行这类大范围重构。
 14. **集中调试选项**：把命令行调试参数和开发辅助的解析集中到独立类型，避免散落在正式流程中。
-15. **CI 与格式检查**：已加入 GitHub Actions，在 macOS 15 arm64 runner 上运行单元测试、构建和签名校验。后续可评估更多 runner 覆盖、`swift-format lint` 与脚本静态检查；当前还没有强制格式检查。
+15. **CI 与格式检查**：已加入 GitHub Actions，当前在 macOS 15 Intel runner 上运行单元测试、构建和签名校验；此前已在 macOS 15.8.3 arm64 runner 上通过。后续可评估 arm64 容量恢复后切回、更多 runner 覆盖、`swift-format lint` 与脚本静态检查；当前还没有强制格式检查。
 16. **文档与国际化**：当前文档以中文为主；如有需要，可补充精简英文 README、截图和更新日志的英文版本。
 17. **辅助功能与本地化审查**：检查 VoiceOver 标签、键盘可达性和设置窗口的无障碍体验，再决定是否扩展界面语言。
